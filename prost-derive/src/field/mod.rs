@@ -362,7 +362,7 @@ fn wrapper_attr(attr: &Meta) -> Option<Wrapper> {
     if let Meta::Path(path) = attr {
         if path.is_ident("arc") {
             Some(Wrapper::Arc)
-        } else if path.is_ident("box") {
+        } else if path.is_ident("boxed") {
             Some(Wrapper::Box)
         } else {
             None

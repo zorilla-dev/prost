@@ -323,7 +323,7 @@ impl Field {
                     quote! {
                         #[doc=#get_doc]
                         pub fn #get(&self) -> #ty {
-                            #ty::from_i32(self.#ident).unwrap_or(#default)
+                            #ty::from_i32(*#field).unwrap_or(#default)
                         }
 
                         #[doc=#set_doc]

@@ -19,7 +19,6 @@ impl Field {
         let mut group = false;
         let mut label = None;
         let mut tag = None;
-        let mut boxed = false;
         let mut wrapper = None;
 
         let mut unknown_attrs = Vec::new();
@@ -27,8 +26,6 @@ impl Field {
         for attr in attrs {
             if word_attr("group", attr) {
                 set_bool(&mut group, "duplicate group attributes")?;
-            } else if word_attr("boxed", attr) {
-                set_bool(&mut boxed, "duplicate boxed attributes")?;
             } else if let Some(w) = wrapper_attr(attr) {
                 set_option(&mut wrapper, w, "duplicate wrapper attribute")?;
             } else if let Some(t) = tag_attr(attr)? {

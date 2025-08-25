@@ -16,12 +16,8 @@ use prost_types::{
 
 use crate::ast::{Comments, Method, Service};
 use crate::context::Context;
-use crate::extern_paths::ExternPaths;
 use crate::ident::{strip_enum_prefix, to_snake, to_upper_camel};
-use crate::ident::{to_snake, to_upper_camel};
-use crate::message_graph::MessageGraph;
 use crate::Config;
-use crate::{BytesType, Config, MapType, Wrapper};
 
 mod c_escaping;
 use c_escaping::unescape_c_escape_string;
@@ -385,25 +381,23 @@ impl<'b> CodeGenerator<'_, 'b> {
         }
     }
 
-    fn append_field(&mut self, fq_message_name: &str, field: FieldDescriptorProto) {
+    fn append_field(&mut self, fq_message_name: &str, field: &Field) {
         let type_ = field.descriptor.r#type();
         let repeated = field.descriptor.label == Some(Label::Repeated as i32);
         let deprecated = self.deprecated(&field.descriptor);
         let optional = self.optional(&field.descriptor);
         let ty = self.resolve_type(&field.descriptor, fq_message_name);
         let field_wrapper = self
-            .config
+            .context
+            .config()
             .field_wrappers
             .get_first_field(fq_message_name, field.descriptor.name())
             .copied();
 
         // TODO: Merge `boxed` with `field_wrapper`
-        let boxed = !repeated
-            && field_wrapper != Some(Wrapper::Box)
-            && (type_ == Type::Message || type_ == Type::Group)
-            && self
-                .message_graph
-                .is_nested(field.type_name(), fq_message_name);
+        let boxed = self
+            .context
+            .should_box_message_field(fq_message_name, &field.descriptor);
 
         debug!(
             "    field: {:?}, type: {:?}, boxed: {}, field_wrapper: {:?}",
@@ -541,9 +535,10 @@ impl<'b> CodeGenerator<'_, 'b> {
         let key_ty = self.resolve_type(key, fq_message_name);
         let value_ty = self.resolve_type(value, fq_message_name);
         let field_wrapper = self
-            .config
+            .context
+            .config()
             .field_wrappers
-            .get_first_field(fq_message_name, field.name())
+            .get_first_field(fq_message_name, field.descriptor.name())
             .copied();
 
         debug!(
@@ -578,7 +573,7 @@ impl<'b> CodeGenerator<'_, 'b> {
         }
 
         self.buf.push_str(", tag=\"");
-        self.buf.push_str(&field.number().to_string());
+        self.buf.push_str(&field.descriptor.number().to_string());
         self.buf.push_str("\"");
 
         self.buf.push_str(")]\n");
@@ -615,9 +610,10 @@ impl<'b> CodeGenerator<'_, 'b> {
         oneof: &OneofField,
     ) {
         let field_wrapper = self
-            .config
+            .context
+            .config()
             .field_wrappers
-            .get_first_field(fq_message_name, oneof.name())
+            .get_first_field(fq_message_name, oneof.descriptor.name())
             .copied();
 
         let type_name = format!(
@@ -638,7 +634,8 @@ impl<'b> CodeGenerator<'_, 'b> {
 
         self.buf.push_str(", tags=\"");
         self.buf.push_str(
-            &fields
+            &oneof
+                .fields
                 .iter()
                 .map(|field| field.descriptor.number())
                 .join(", "),

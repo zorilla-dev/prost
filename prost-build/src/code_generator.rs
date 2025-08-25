@@ -16,8 +16,12 @@ use prost_types::{
 
 use crate::ast::{Comments, Method, Service};
 use crate::context::Context;
+use crate::extern_paths::ExternPaths;
 use crate::ident::{strip_enum_prefix, to_snake, to_upper_camel};
+use crate::ident::{to_snake, to_upper_camel};
+use crate::message_graph::MessageGraph;
 use crate::Config;
+use crate::{BytesType, Config, MapType, Wrapper};
 
 mod c_escaping;
 use c_escaping::unescape_c_escape_string;
@@ -381,21 +385,32 @@ impl<'b> CodeGenerator<'_, 'b> {
         }
     }
 
-    fn append_field(&mut self, fq_message_name: &str, field: &Field) {
+    fn append_field(&mut self, fq_message_name: &str, field: FieldDescriptorProto) {
         let type_ = field.descriptor.r#type();
-        let repeated = field.descriptor.label() == Label::Repeated;
+        let repeated = field.descriptor.label == Some(Label::Repeated as i32);
         let deprecated = self.deprecated(&field.descriptor);
         let optional = self.optional(&field.descriptor);
-        let boxed = self
-            .context
-            .should_box_message_field(fq_message_name, &field.descriptor);
         let ty = self.resolve_type(&field.descriptor, fq_message_name);
+        let field_wrapper = self
+            .config
+            .field_wrappers
+            .get_first_field(fq_message_name, field.descriptor.name())
+            .copied();
+
+        // TODO: Merge `boxed` with `field_wrapper`
+        let boxed = !repeated
+            && field_wrapper != Some(Wrapper::Box)
+            && (type_ == Type::Message || type_ == Type::Group)
+            && self
+                .message_graph
+                .is_nested(field.type_name(), fq_message_name);
 
         debug!(
-            "    field: {:?}, type: {:?}, boxed: {}",
+            "    field: {:?}, type: {:?}, boxed: {}, field_wrapper: {:?}",
             field.descriptor.name(),
             ty,
-            boxed
+            boxed,
+            field_wrapper
         );
 
         self.append_doc(fq_message_name, Some(field.descriptor.name()));
@@ -439,6 +454,10 @@ impl<'b> CodeGenerator<'_, 'b> {
             }
         }
 
+        if let Some(wrapper) = field_wrapper {
+            self.buf.push_str(", ");
+            self.buf.push_str(wrapper.as_tag());
+        }
         if boxed {
             self.buf.push_str(", boxed");
         }
@@ -485,6 +504,10 @@ impl<'b> CodeGenerator<'_, 'b> {
 
         let prost_path = self.context.prost_path();
 
+        if let Some(wrapper) = field_wrapper {
+            self.buf.push_str(wrapper.as_type());
+            self.buf.push('<');
+        }
         if repeated {
             self.buf
                 .push_str(&format!("{}::alloc::vec::Vec<", prost_path));
@@ -502,6 +525,9 @@ impl<'b> CodeGenerator<'_, 'b> {
         if repeated || optional {
             self.buf.push('>');
         }
+        if field_wrapper.is_some() {
+            self.buf.push('>');
+        }
         self.buf.push_str(",\n");
     }
 
@@ -514,12 +540,18 @@ impl<'b> CodeGenerator<'_, 'b> {
     ) {
         let key_ty = self.resolve_type(key, fq_message_name);
         let value_ty = self.resolve_type(value, fq_message_name);
+        let field_wrapper = self
+            .config
+            .field_wrappers
+            .get_first_field(fq_message_name, field.name())
+            .copied();
 
         debug!(
-            "    map field: {:?}, key type: {:?}, value type: {:?}",
+            "    map field: {:?}, key type: {:?}, value type: {:?}, wrapper: {:?}",
             field.descriptor.name(),
             key_ty,
-            value_ty
+            value_ty,
+            field_wrapper,
         );
 
         self.append_doc(fq_message_name, Some(field.descriptor.name()));
@@ -531,22 +563,49 @@ impl<'b> CodeGenerator<'_, 'b> {
         let key_tag = self.field_type_tag(key);
         let value_tag = self.map_value_type_tag(value);
 
-        self.buf.push_str(&format!(
-            "#[prost({}=\"{}, {}\", tag=\"{}\")]\n",
-            map_type.annotation(),
-            key_tag,
-            value_tag,
-            field.descriptor.number()
-        ));
+        self.buf.push_str("#[prost(");
+
+        self.buf.push_str(map_type.annotation());
+        self.buf.push_str("=\"");
+        self.buf.push_str(&key_tag);
+        self.buf.push_str(", ");
+        self.buf.push_str(&value_tag);
+        self.buf.push_str("\"");
+
+        if let Some(wrapper) = field_wrapper {
+            self.buf.push_str(", ");
+            self.buf.push_str(wrapper.as_tag());
+        }
+
+        self.buf.push_str(", tag=\"");
+        self.buf.push_str(&field.number().to_string());
+        self.buf.push_str("\"");
+
+        self.buf.push_str(")]\n");
+
         self.append_field_attributes(fq_message_name, field.descriptor.name());
         self.push_indent();
-        self.buf.push_str(&format!(
-            "pub {}: {}<{}, {}>,\n",
-            field.rust_name(),
-            map_type.rust_type(),
-            key_ty,
-            value_ty
-        ));
+        self.buf.push_str("pub ");
+        self.buf.push_str(&field.rust_name());
+        self.buf.push_str(": ");
+
+        if let Some(wrapper) = field_wrapper {
+            self.buf.push_str(wrapper.as_type());
+            self.buf.push('<');
+        }
+
+        self.buf.push_str(map_type.rust_type());
+        self.buf.push_str("<");
+        self.buf.push_str(&key_ty);
+        self.buf.push_str(", ");
+        self.buf.push_str(&value_ty);
+        self.buf.push_str(">");
+
+        if field_wrapper.is_some() {
+            self.buf.push('>');
+        }
+
+        self.buf.push_str(",\n");
     }
 
     fn append_oneof_field(
@@ -555,6 +614,12 @@ impl<'b> CodeGenerator<'_, 'b> {
         fq_message_name: &str,
         oneof: &OneofField,
     ) {
+        let field_wrapper = self
+            .config
+            .field_wrappers
+            .get_first_field(fq_message_name, oneof.name())
+            .copied();
+
         let type_name = format!(
             "{}::{}",
             to_snake(message_name),
@@ -562,22 +627,46 @@ impl<'b> CodeGenerator<'_, 'b> {
         );
         self.append_doc(fq_message_name, None);
         self.push_indent();
-        self.buf.push_str(&format!(
-            "#[prost(oneof=\"{}\", tags=\"{}\")]\n",
-            type_name,
-            oneof
-                .fields
+        self.buf.push_str("#[prost(oneof=\"");
+        self.buf.push_str(&type_name);
+        self.buf.push_str("\"");
+
+        if let Some(wrapper) = field_wrapper {
+            self.buf.push_str(", ");
+            self.buf.push_str(wrapper.as_tag());
+        }
+
+        self.buf.push_str(", tags=\"");
+        self.buf.push_str(
+            &fields
                 .iter()
                 .map(|field| field.descriptor.number())
                 .join(", "),
-        ));
+        );
+        self.buf.push_str("\"");
+
+        self.buf.push_str(")]\n");
+
         self.append_field_attributes(fq_message_name, oneof.descriptor.name());
         self.push_indent();
-        self.buf.push_str(&format!(
-            "pub {}: ::core::option::Option<{}>,\n",
-            oneof.rust_name(),
-            type_name
-        ));
+        self.buf.push_str("pub ");
+        self.buf.push_str(&oneof.rust_name());
+        self.buf.push_str(": ");
+
+        if let Some(wrapper) = field_wrapper {
+            self.buf.push_str(wrapper.as_type());
+            self.buf.push('<');
+        }
+
+        self.buf.push_str("::core::option::Option<");
+        self.buf.push_str(&type_name);
+        self.buf.push_str(">");
+
+        if field_wrapper.is_some() {
+            self.buf.push('>');
+        }
+
+        self.buf.push_str(",\n");
     }
 
     fn append_oneof(&mut self, fq_message_name: &str, oneof: &OneofField) {

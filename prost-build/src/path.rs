@@ -10,6 +10,15 @@ pub(crate) struct PathMap<T> {
     pub(crate) matchers: Vec<(String, T)>,
 }
 
+// Remove this after <https://github.com/rust-lang/rust/issues/26925> is fixed.
+impl<T> Default for PathMap<T> {
+    fn default() -> Self {
+        Self {
+            matchers: Vec::default(),
+        }
+    }
+}
+
 impl<T> PathMap<T> {
     /// Inserts a new matcher and associated value to the path map.
     pub(crate) fn insert(&mut self, matcher: String, value: T) {
